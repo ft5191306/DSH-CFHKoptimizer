@@ -185,44 +185,27 @@ console.log('\n[口径] isBroken —— 「断」只看丢包/超时，不看慢
 console.log('\n[口径] 候选池构造')
 {
   const pool = buildCandidates()
-  // 2026-11-03：加入 SJC 段 104.17.128-159（32 个全取）后从 256 → 288。
-  // 2026-11-06：实测 288 个里只有 24 个是 HKG（162.159.128-158 偶数 16 + 104.26.0-14 偶数 8），
-  // 其余 232 个是 LAX / TCP 443 不可达 / FRA·AMS-DOG·DEN，全部删除后 288 → 56。
-  check('共 56 个', pool.length === 56, String(pool.length))
-  check('无重复', new Set(pool).size === 56, String(new Set(pool).size))
-  check('全部落在 162.159.128-158（偶）、104.26.0-14（偶）或 104.17.128-159',
-    pool.every((ip) => /^162\.159\.(12[89]|1[3-5][02468])\.1$/.test(ip)
-      || /^104\.26\.(0|2|4|6|8|10|12|14)\.1$/.test(ip)
-      || /^104\.17\.(12[89]|1[3-5]\d)\.1$/.test(ip)))
+  // 2026-12-16：旧池 56 个整体失效（39 个 1034 + 12 个全超时）。
+  // 全量复测确认当前可用的 HKG /24 只有 104.21.32-47 与 172.67.192-207 共 32 个。
+  const expected = [
+    ...Array.from({ length: 16 }, (_, i) => `104.21.${32 + i}.1`),
+    ...Array.from({ length: 16 }, (_, i) => `172.67.${192 + i}.1`),
+  ]
+  check('共 32 个', pool.length === 32, String(pool.length))
+  check('无重复', new Set(pool).size === 32, String(new Set(pool).size))
+  check('★ 恰好是 104.21.32-47 与 172.67.192-207 的 .1 入口',
+    JSON.stringify(pool) === JSON.stringify(expected), JSON.stringify(pool))
   check('按数值升序', pool.every((ip, i) => i === 0 || key(pool[i - 1]) < key(ip)))
-  check('162.159 段只剩 128-158 的偶数 /24（160 起是 FRA / 不可达）',
-    pool.filter((ip) => ip.startsWith('162.159.')).every((ip) => {
-      const third = Number(ip.split('.')[2])
-      return third >= 128 && third <= 158 && third % 2 === 0
+  check('★ 不含旧池的 162.159 / 104.26 / 104.17 段',
+    !pool.some((ip) => /^(162\.159|104\.26|104\.17)\./.test(ip)), JSON.stringify(pool))
+  check('★ 不含 LAX 或其它 /24（只留两个连续 /20）',
+    pool.every((ip) => {
+      const parts = ip.split('.')
+      return parts[3] === '1' && ((parts[0] === '104' && parts[1] === '21' && Number(parts[2]) >= 32 && Number(parts[2]) <= 47)
+        || (parts[0] === '172' && parts[1] === '67' && Number(parts[2]) >= 192 && Number(parts[2]) <= 207))
     }))
-  check('104.26 段只剩 0-14 的偶数 /24（16 起 TCP 443 不可达）',
-    pool.filter((ip) => ip.startsWith('104.26.')).every((ip) => {
-      const third = Number(ip.split('.')[2])
-      return third >= 0 && third <= 14 && third % 2 === 0
-    }))
-  check('162.159/104.26 段隔 2 个 /24 取 1（第三段全偶）',
-    pool.filter((ip) => !ip.startsWith('104.17.')).every((ip) => Number(ip.split('.')[2]) % 2 === 0))
-  // SJC 段的存在性：这是这次改动的**目的**，必须有断言守住。
-  // 段位意义：只测「池子变大了」证明不了 SJC 在里面——把 104.17 换成别的段，
-  // 长度断言照样全绿。必须断言真实的 SJC 段成员。
-  const sjcPool = pool.filter((ip) => ip.startsWith('104.17.'))
-  check('★ 池子里有 32 个 104.17 候选（整段全取）', sjcPool.length === 32, String(sjcPool.length))
-  check('★ SJC 段起点是 104.17.128.1', sjcPool[0] === '104.17.128.1', sjcPool[0])
-  check('★ SJC 段终点是 104.17.159.1', sjcPool[sjcPool.length - 1] === '104.17.159.1', sjcPool[sjcPool.length - 1])
-  // 段位意义：这条守住「整段全取」这个决定本身。改成步长 2（只取 16 个）会让它变红
-  // ——那正是这次要修的东西。三轮实测确认段内 32/32 全是 SJC，隔一个取等于白扔一半。
-  check('★ 段内 32 个是连续全取（第三段 128..159 一个不缺）',
-    sjcPool.length === 32 && sjcPool.every((ip, i) => Number(ip.split('.')[2]) === 128 + i),
-    JSON.stringify(sjcPool.map((ip) => Number(ip.split('.')[2]))))
-  check('★ 不含 104.17.0-127（实测全是 LAX，不该浪费粗筛）',
-    !pool.some((ip) => ip.startsWith('104.17.') && Number(ip.split('.')[2]) < 128))
-  check('★ 不含 104.17.160+（实测全是 LAX，段外溢出即错）',
-    !pool.some((ip) => ip.startsWith('104.17.') && Number(ip.split('.')[2]) >= 160))
+  check('★ 不含 SJC 段（2026-12-16 实测旧 SJC 段 403/超时）',
+    !pool.some((ip) => ip.startsWith('104.17.')))
 }
 function key(ip) { return ip.split('.').reduce((a, p) => a * 256 + Number(p), 0) }
 

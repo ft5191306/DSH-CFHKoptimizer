@@ -513,7 +513,7 @@ console.log('\n[CONCURRENCY] 手动路径的并发入口必须合并，而不是
 {
   // 真实现场：图标点了测速（/scan 在飞），切到配置页再点「立即检测」，
   // 或者两个会话各点一次。以前 manualScanNow/apply 都没有互斥，
-  // 两次 /scan 会并发跑两份 56 次 TCP 粗筛 + 12×地址×20s 采样，
+  // 两次 /scan 会并发跑两份 32 次 TCP 粗筛 + 12×地址×20s 采样，
   // 两个 setManualPhase('brake') 互相覆盖；两次 /apply 会交错写 hosts，
   // 而 hosts.bak 只有单份，后一次会覆盖掉前一次的可回滚状态。
   //
@@ -1439,32 +1439,37 @@ console.log('\n[MERGED] 合并写入的收尾：merged 时也不能少')
     /已切到|已写入/.test(e.manualNow().note), JSON.stringify(e.manualNow().note))
 }
 
-console.log('\n[SJC] 三道闸门：候选池 / 可接受机房 / 连接层重试')
+console.log('\n[POOL+SJC] 当前候选池 / 可接受机房 / 连接层重试')
 {
   /**
-   * 2026-11-03 加。这一段守的是「把 SJC 加进候选池」这件事本身。
+   * 2026-11-03 加，2026-12-16 更新候选池断言。
    *
-   * 为什么必须有三段独立断言：三道闸门里任何一道没开，SJC 都选不出来，
-   * 但**症状完全一样**（插件继续选 HKG），只看最终结果分不清是哪道。
-   * 上一份实测报告就只发现了闸门 1，差点把「改一行 PRIORITY_RANGES」
-   * 当成完整修复。
+   * 旧池 56 个在 2026-12-16 实测里全部失效；当前可用 HKG 是 104.21.32-47 与
+   * 172.67.192-207。闸门 2/3（SJC 可接受策略、连接层重试）仍保留，防止以后
+   * 把 SJC 加回来时再次踩到旧的两处坑。
    */
   const probeMod = await import(pluginUrl('lib/probe.js'))
   const { buildCandidates, ACCEPTABLE_COLOS, NEAR_COLOS, probeDomain } = probeMod
 
-  // ---- 闸门 1：候选池里真的有 SJC 段
+  // ---- 闸门 1：候选池必须是 2026-12-16 实测仍可用的 32 个 HKG /24
   const pool = buildCandidates()
-  const sjcPool = pool.filter((ip) => ip.startsWith('104.17.'))
-  check('闸门1：候选池含 32 个 SJC 段地址（整段全取）', sjcPool.length === 32, String(sjcPool.length))
-  check('闸门1：且都是 128-159（三轮实测 32/32 全 SJC，边界干净）',
-    sjcPool.every((ip) => { const t = Number(ip.split('.')[2]); return t >= 128 && t <= 159 }),
-    JSON.stringify(sjcPool))
-  // 段位意义：这条守「整段连续全取」。改回步长 2（16 个）会让它红。
-  check('闸门1：★ 32 个第三段连续无缺（128..159）',
-    sjcPool.every((ip, i) => Number(ip.split('.')[2]) === 128 + i),
-    JSON.stringify(sjcPool.map((ip) => Number(ip.split('.')[2]))))
-  check('闸门1：★ 段外不溢出（无 127，无 160）',
-    !pool.some((ip) => /^104\.17\.(127|160)\.1$/.test(ip)))
+  const expected = [
+    ...Array.from({ length: 16 }, (_, i) => `104.21.${32 + i}.1`),
+    ...Array.from({ length: 16 }, (_, i) => `172.67.${192 + i}.1`),
+  ]
+  check('闸门1：候选池更新为 32 个入口', pool.length === 32, String(pool.length))
+  check('闸门1：★ 恰好是 104.21.32-47 + 172.67.192-207 的 .1',
+    JSON.stringify(pool) === JSON.stringify(expected), JSON.stringify(pool))
+  check('闸门1：★ 旧池 162.159 / 104.26 / 104.17 一个不剩',
+    !pool.some((ip) => /^(162\.159|104\.26|104\.17)\./.test(ip)), JSON.stringify(pool))
+  check('闸门1：所有入口只来自两个连续 /20，且主机位为 .1',
+    pool.every((ip) => {
+      const parts = ip.split('.')
+      if (parts[3] !== '1') return false
+      const third = Number(parts[2])
+      return (parts[0] === '104' && parts[1] === '21' && third >= 32 && third <= 47)
+        || (parts[0] === '172' && parts[1] === '67' && third >= 192 && third <= 207)
+    }))
 
   // ---- 闸门 2：可接受机房放行 SJC，但不许污染「近端」语义
   check('闸门2：ACCEPTABLE_COLOS 放行 SJC', ACCEPTABLE_COLOS.has('SJC') === true)
